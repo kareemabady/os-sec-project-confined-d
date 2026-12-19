@@ -2,11 +2,37 @@
 #include <arpa/inet.h>
 #include <getopt.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "common.h"
 #include "confine.h"
 #include "probes.h"
+
+#define MAX_LINE 1024
+
+static void log_msg(const char *msg)
+{
+    size_t len = 0;
+    while (msg[len] != '\0') len++;
+    ssize_t r = write(STDERR_FILENO, msg, len);
+    (void)r;
+}
+
+static int write_all(int fd, const char *buf, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, buf + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (w == 0) return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
 
 static int make_listener(int port)
 {
@@ -22,13 +48,55 @@ static int make_listener(int port)
     return fd;
 }
 
+static void handle_client(int cfd)
+{
+    char inbuf[256];
+    char line[MAX_LINE + 1];
+    size_t len = 0;
+
+    for (;;) {
+        ssize_t n = read(cfd, inbuf, sizeof inbuf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            log_msg("confined_d: client read error\n");
+            return;
+        }
+        if (n == 0) return; /* EOF */
+
+        for (ssize_t i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)inbuf[i];
+            if (c == '\n') {
+                line[len++] = '\n';
+                if (write_all(cfd, line, len) != 0) {
+                    log_msg("confined_d: client write error\n");
+                    return;
+                }
+                len = 0;
+            } else {
+                if (len >= MAX_LINE) {
+                    log_msg("confined_d: line over 1024 bytes, closing client\n");
+                    return;
+                }
+                if (c >= 'a' && c <= 'z')
+                    c = (unsigned char)(c - ('a' - 'A'));
+                line[len++] = (char)c;
+            }
+        }
+    }
+}
+
 static void serve(int lfd)
 {
-    /* TODO(student): accept loop (sequential or poll).
-     * For each line, reply with it uppercased. Close the client on EOF or
-     * on a line over 1024 bytes. No fork/threads. Log to stderr only. */
-    (void)lfd;
-    for (;;) pause();
+    for (;;) {
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            log_msg("confined_d: fatal accept error\n");
+            _exit(3);
+        }
+        handle_client(cfd);
+        close(cfd);
+    }
 }
 
 int main(int argc, char **argv)
@@ -58,6 +126,7 @@ int main(int argc, char **argv)
         }
     }
 
+    signal(SIGPIPE, SIG_IGN);
     int lfd = make_listener(port);   /* bind before dropping privileges */
     confine(&o);
 
@@ -69,5 +138,3 @@ int main(int argc, char **argv)
     serve(lfd);
     return 0;
 }
-
-

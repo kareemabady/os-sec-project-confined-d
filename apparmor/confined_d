@@ -1,0 +1,19 @@
+#include <tunables/global>
+
+profile confined_d flags=(attach_disconnected) {
+  # Only IPv4 TCP stream sockets (listener is bound prior to confinement)
+  network inet stream,
+
+  # Allow verifying our own confinement label from the pre-opened proc fd
+  @{PROC}/@{pid}/attr/current r,
+  @{PROC}/@{pid}/attr/apparmor/current r,
+
+  # Allow logging to stderr when redirected to /dev/null (e.g. test harness)
+  /dev/null w,
+
+  # Allow unconfined parent/test harness to terminate the daemon
+  signal (receive) peer=unconfined,
+
+  # Everything else (shadow, passwd, /bin/sh, raw/udp/unix sockets,
+  # ptrace, mount, capabilities) is denied by AppArmor default-deny.
+}
